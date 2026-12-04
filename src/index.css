@@ -2,9 +2,24 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Estilos globales adicionales si los necesitas */
-body {
-  font-family: 'Inter', sans-serif; /* O la fuente que prefieras, asegúrate de importarla */
-  /* Para el dark mode si lo implementas con la clase 'dark' en <html> */
-  /* @apply bg-white dark:bg-slate-900 text-gray-900 dark:text-gray-100; */
+@layer base {
+  html { -webkit-font-smoothing: antialiased; }
+  body { @apply bg-slate-50 text-slate-900; }
+}
+
+@layer utilities {
+  .animate-fade-in { animation: fade-in .15s ease-out; }
+  .animate-pop-in { animation: pop-in .18s ease-out; }
+}
+
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.98) } to { opacity: 1; transform: none } }
+
+#print-root { display: none; }
+
+@media print {
+  @page { size: A4; margin: 10mm; }
+  body { background: #fff !important; }
+  #root { display: none !important; }
+  #print-root { display: block !important; }
 }
