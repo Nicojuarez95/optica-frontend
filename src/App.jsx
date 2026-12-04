@@ -1,14 +1,63 @@
-import { RouterProvider } from 'react-router-dom';
-import { Provider } from 'react-redux'; // De react-redux
-import { router } from './Pages/index.js'; // Asegúrate que esta ruta sea correcta
-import { store } from './store/store.js';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { useAuth } from './context/AuthContext';
+import Layout from './components/Layout';
+import { Spinner } from './components/ui';
+import Login from './pages/Login';
+import Register from './pages/Register';
+import Dashboard from './pages/Dashboard';
+import Pacientes from './pages/Pacientes';
+import PacienteDetalle from './pages/PacienteDetalle';
+import Citas from './pages/Citas';
+import Inventario from './pages/Inventario';
+import Caja from './pages/Caja';
+import Perfil from './pages/Perfil';
 
-function App() {
-    return (
-      <Provider store={store}>
-          <RouterProvider router={router}/>
-          <div id="elemento-para-imprimir-prescripcion" style={{ position: 'absolute', left: '-9999px', top: '-9999px', width: '210mm', background: 'white', color: 'black' }}></div>
-      </Provider>
-    );
+function FullScreenLoader() {
+  return <div className="flex h-screen items-center justify-center"><Spinner className="h-8 w-8" /></div>;
 }
-export default App;
+
+function Protected() {
+  const { session, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <FullScreenLoader />;
+  if (!session) return <Navigate to="/login" state={{ from: location }} replace />;
+  return <Outlet />;
+}
+
+function PublicOnly() {
+  const { session, loading } = useAuth();
+  if (loading) return <FullScreenLoader />;
+  if (session) return <Navigate to="/" replace />;
+  return <Outlet />;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<PublicOnly />}>
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+      </Route>
+      <Route element={<Protected />}>
+        <Route element={<Layout />}>
+          <Route index element={<Dashboard />} />
+          <Route path="pacientes" element={<Pacientes />} />
+          <Route path="pacientes/:id" element={<PacienteDetalle />} />
+          <Route path="citas" element={<Citas />} />
+          <Route path="inventario" element={<Inventario />} />
+          <Route path="caja" element={<Caja />} />
+          <Route path="perfil" element={<Perfil />} />
+        </Route>
+      </Route>
+      {/* compatibilidad con las rutas viejas /dashboard/... */}
+      <Route path="/dashboard/home" element={<Navigate to="/" replace />} />
+      <Route path="/dashboard/:seccion" element={<LegacyRedirect />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+function LegacyRedirect() {
+  const seccion = useLocation().pathname.split('/')[2];
+  return <Navigate to={`/${seccion}`} replace />;
+}
