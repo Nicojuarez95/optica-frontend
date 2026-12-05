@@ -96,6 +96,12 @@ export default function Suscripcion() {
 
         <div className="rounded-xl bg-slate-900 p-5 text-white shadow-card">
           <p className="text-sm text-slate-300">Plan {APP_NAME}</p>
+          {data.precio_lista && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-slate-400 line-through">{money(data.precio_lista)}</span>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">{Math.round((1 - data.precio / data.precio_lista) * 100)}% OFF · precio promocional</span>
+            </p>
+          )}
           <p className="mt-1 text-3xl font-bold tracking-tight">{money(data.precio)}<span className="text-base font-medium text-slate-400"> /mes</span></p>
           <ul className="mt-4 space-y-2 text-sm">
             {INCLUYE.map((x) => <li key={x} className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-brand-400" />{x}</li>)}

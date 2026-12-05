@@ -3,7 +3,8 @@
 //
 // Variables de entorno:
 //   MP_ACCESS_TOKEN  credencial de producción de la aplicación de Mercado Pago (APP_USR-...)
-//   PRECIO_MENSUAL   precio en pesos (por defecto 15000)
+//   PRECIO_MENSUAL   precio en pesos (por defecto 14999)
+//   PRECIO_LISTA     precio de lista que se muestra tachado como descuento (por defecto 25000; 0 = sin descuento)
 //   APP_URL          URL pública de la app (para volver desde Mercado Pago)
 //   CRON_SECRET      lo manda Vercel Cron para el chequeo diario
 //   ADMIN_USUARIOS   emails (separados por coma) que ven el panel de administración
@@ -12,7 +13,8 @@ import { randomUUID } from 'node:crypto';
 
 const DIA = 86_400_000;
 export const DIAS_GRACIA = 3;
-export const precioMensual = () => Number(process.env.PRECIO_MENSUAL) || 15000;
+export const precioMensual = () => Number(process.env.PRECIO_MENSUAL) || 14999;
+export const precioLista = () => { const v = Number(process.env.PRECIO_LISTA ?? 25000) || 0; return v > precioMensual() ? v : null; };
 const MP_API = 'https://api.mercadopago.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,7 +26,7 @@ const sumarMes = (ms) => { const d = new Date(ms); d.setMonth(d.getMonth() + 1);
  * La misma regla está en SQL (public.puede_escribir) para bloquear las escrituras del navegador.
  */
 export function estadoSuscripcion(a, ahora = Date.now()) {
-  const base = { precio: precioMensual(), suscripto: a.mp_estado === 'authorized' };
+  const base = { precio: precioMensual(), precio_lista: precioLista(), suscripto: a.mp_estado === 'authorized' };
   if (a.exento) return { ...base, estado: 'exento', puede_escribir: true };
   const pagado = t(a.pagado_hasta), prueba = t(a.prueba_hasta);
   if (pagado > ahora) return { ...base, estado: 'activa', vence: new Date(pagado).toISOString(), dias: Math.ceil((pagado - ahora) / DIA), puede_escribir: true };

@@ -7,7 +7,7 @@ delete process.env.DATABASE_URL;
 process.env.MP_ACCESS_TOKEN = 'TEST-falso';
 process.env.ADMIN_USUARIOS = 'nico@admin.test, otro-admin@x.com';
 process.env.CRON_SECRET = 'cron-test';
-process.env.PRECIO_MENSUAL = '15000';
+process.env.PRECIO_MENSUAL = '14999';
 process.env.APP_URL = 'https://lumina.test';
 process.env.SUPABASE_URL = 'https://supabase.test';
 process.env.SUPABASE_ANON_KEY = 'anon';
@@ -90,7 +90,7 @@ const ADMIN = await crearOptica('nico@admin.test', 'Nico', 'LUMINA');
 
 // ---------- prueba gratis ----------
 let yo = await call(A.token, 'GET', '/yo');
-assert.equal(yo.suscripcion.estado, 'prueba'); assert.equal(yo.suscripcion.dias, 7); assert.equal(yo.suscripcion.precio, 15000);
+assert.equal(yo.suscripcion.estado, 'prueba'); assert.equal(yo.suscripcion.dias, 7); assert.equal(yo.suscripcion.precio, 14999);
 assert.equal(yo.es_admin, false);
 assert.equal((await call(ADMIN.token, 'GET', '/yo')).es_admin, true);
 await call(null, 'GET', '/yo', null, 401);
@@ -135,7 +135,7 @@ const errMp = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'sin-
 assert.match(errMp.error, /no corresponde a una cuenta de Mercado Pago/);
 const ini = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'Fer@MP.com' });
 assert.equal(ini.url, 'https://mp.test/checkout/pre1');
-assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 15000);
+assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 14999);
 assert.equal(mpSubs.pre1.auto_recurring.currency_id, 'ARS');
 assert.equal(mpSubs.pre1.auto_recurring.frequency_type, 'months');
 assert.equal(mpSubs.pre1.auto_recurring.start_date, undefined, 'vencida: cobra ya');
@@ -151,7 +151,7 @@ const [pb] = await db.query('select prueba_hasta from public.profiles where id =
 assert.equal(new Date(mpSubs.pre2.auto_recurring.start_date).getTime(), new Date(pb.prueba_hasta).getTime());
 
 // Mercado Pago autoriza y cobra; avisa por webhook (repetido: no debe sumar doble)
-Object.assign(mpSubs.pre1, { status: 'authorized', summarized: { charged_quantity: 1, last_charged_amount: 15000, last_charged_date: new Date().toISOString() } });
+Object.assign(mpSubs.pre1, { status: 'authorized', summarized: { charged_quantity: 1, last_charged_amount: 14999, last_charged_date: new Date().toISOString() } });
 await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
 await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
 await call(null, 'POST', '/mp/webhook?type=subscription_authorized_payment&data.id=777', {});
@@ -186,15 +186,15 @@ assert.equal(cr.revisadas, 1); // solo pre2 (pending); pre1 quedó cancelada
 const lista = await call(ADMIN.token, 'GET', '/admin/opticas');
 assert.equal(lista.length, 3);
 const fila = (l, id) => l.find((x) => x.id === id);
-assert.equal(fila(lista, A.id).cobrado, 30000);
+assert.equal(fila(lista, A.id).cobrado, 29998);
 assert.equal(fila(lista, A.id).pacientes_30d, 3);
 assert.equal(fila(lista, B.id).estado, 'prueba');
 assert.equal(fila(lista, B.id).dueno_email, 'ana@optica.test');
 await call(ADMIN.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: true });
 assert.equal((await call(B.token, 'GET', '/yo')).suscripcion.estado, 'exento');
-await call(ADMIN.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: false, sumar_dias: 30, monto: 15000 });
+await call(ADMIN.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: false, sumar_dias: 30, monto: 14999 });
 const b2 = fila(await call(ADMIN.token, 'GET', '/admin/opticas'), B.id);
-assert.ok(b2.dias >= 36, 'prueba + 30 días'); assert.equal(b2.cobrado, 15000); assert.equal(b2.estado, 'activa');
+assert.ok(b2.dias >= 36, 'prueba + 30 días'); assert.equal(b2.cobrado, 14999); assert.equal(b2.estado, 'activa');
 assert.equal((await call(B.token, 'GET', '/suscripcion')).pagos[0].origen, 'manual');
 await call(A.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: true }, 403);
 await call(ADMIN.token, 'PATCH', '/admin/opticas/no-existe', { exento: true }, 404);

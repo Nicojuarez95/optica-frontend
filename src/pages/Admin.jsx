@@ -106,7 +106,7 @@ function PagoManual({ a, onClose, onOk }) {
       <form id="form-pm" onSubmit={enviar} className="space-y-3">
         <p className="text-sm text-slate-600">Para cuando te pagan en efectivo o por transferencia: suma días de uso desde lo que ya tenía pago y registra el pago.</p>
         <Input label="Días a sumar" type="number" min="1" required value={dias} onChange={(e) => setDias(e.target.value)} />
-        <Input label="Monto cobrado" type="number" min="0" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="15000" />
+        <Input label="Monto cobrado" type="number" min="0" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="14999" />
       </form>
     </Modal>
   );
