@@ -19,6 +19,7 @@ export function unwrap({ data, error }) {
 
 export function traducirError(error) {
   const msg = error?.message || String(error);
+  if (error?.code === 'PT402') return msg; // cuenta en solo lectura (suscripción vencida)
   if (error?.code === '23505' && msg.includes('comprobante')) return 'Ese número de comprobante ya fue usado para este paciente.';
   if (error?.code === '23505') return 'Ya existe un registro con esos datos.';
   if (error?.code === '23514') return 'Algún valor no es válido (revisá montos y campos obligatorios).';

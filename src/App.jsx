@@ -11,6 +11,8 @@ import Citas from './pages/Citas';
 import Inventario from './pages/Inventario';
 import Caja from './pages/Caja';
 import Perfil from './pages/Perfil';
+import Suscripcion from './pages/Suscripcion';
+import Admin from './pages/Admin';
 
 function FullScreenLoader() {
   return <div className="flex h-screen items-center justify-center"><Spinner className="h-8 w-8" /></div>;
@@ -47,6 +49,8 @@ export default function App() {
           <Route path="inventario" element={<Inventario />} />
           <Route path="caja" element={<Caja />} />
           <Route path="perfil" element={<Perfil />} />
+          <Route path="suscripcion" element={<Suscripcion />} />
+          <Route path="admin" element={<Admin />} />
         </Route>
       </Route>
       {/* compatibilidad con las rutas viejas /dashboard/... */}
