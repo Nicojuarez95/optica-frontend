@@ -1,0 +1,209 @@
+// Pruebas de la suscripción con PGlite en memoria (mismas migraciones que Supabase) y Mercado Pago simulado.
+// Uso: npm test
+import http from 'node:http';
+import assert from 'node:assert/strict';
+
+delete process.env.DATABASE_URL;
+process.env.MP_ACCESS_TOKEN = 'TEST-falso';
+process.env.ADMIN_USUARIOS = 'nico@admin.test, otro-admin@x.com';
+process.env.CRON_SECRET = 'cron-test';
+process.env.PRECIO_MENSUAL = '15000';
+process.env.APP_URL = 'https://lumina.test';
+process.env.SUPABASE_URL = 'https://supabase.test';
+process.env.SUPABASE_ANON_KEY = 'anon';
+
+// ---- Supabase Auth simulado: token = "tok-<uuid>" ----
+const usuarios = {}; // token -> { id, email }
+// ---- Mercado Pago simulado ----
+const mpSubs = {};
+const mpLlamadas = [];
+const fetchReal = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
+  const u = String(url);
+  if (u.startsWith('https://supabase.test/auth/v1/user')) {
+    const tok = (opts.headers?.Authorization || '').replace('Bearer ', '');
+    return usuarios[tok] ? json(usuarios[tok]) : json({ msg: 'invalid JWT' }, 401);
+  }
+  if (!u.startsWith('https://api.mercadopago.com')) return fetchReal(url, opts);
+  mpLlamadas.push({ method: opts.method || 'GET', path: new URL(u).pathname, headers: opts.headers });
+  const path = new URL(u).pathname;
+  if (opts.method === 'POST' && path === '/preapproval') {
+    const b = JSON.parse(opts.body);
+    if (b.payer_email.startsWith('sin-mp')) return json({ message: 'Invalid payer_email: cannot operate between different countries' }, 400);
+    const id = 'pre' + (Object.keys(mpSubs).length + 1);
+    mpSubs[id] = { id, status: 'pending', ...b, init_point: 'https://mp.test/checkout/' + id, summarized: { charged_quantity: 0 } };
+    return json(mpSubs[id], 201);
+  }
+  const m = path.match(/^\/preapproval\/(\w+)$/);
+  if (m && mpSubs[m[1]]) { if (opts.method === 'PUT') Object.assign(mpSubs[m[1]], JSON.parse(opts.body)); return json(mpSubs[m[1]]); }
+  const ap = path.match(/^\/authorized_payments\/(\w+)$/);
+  if (ap) return json({ id: ap[1], preapproval_id: 'pre1' });
+  return json({ message: 'not found' }, 404);
+};
+
+const { handle } = await import('../server/api.js');
+const { getDb } = await import('../server/db.js');
+const db = await getDb();
+const server = http.createServer(handle).listen(0);
+const base = `http://localhost:${server.address().port}/api`;
+
+let ok = 0;
+const paso = () => ok++;
+async function call(token, method, path, body, esperado = 200, headers = {}) {
+  const r = await fetch(base + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json();
+  assert.equal(r.status, esperado, `${method} ${path} → ${r.status} ${JSON.stringify(data)}`);
+  paso();
+  return data;
+}
+
+/** Crea un usuario de Supabase (el trigger crea su óptica en profiles) y devuelve { id, token }. */
+async function crearOptica(email, nombre, optica) {
+  const [{ id }] = await db.query(
+    `insert into auth.users (email, raw_user_meta_data) values ($1, jsonb_build_object('name', $2::text)) returning id`, [email, nombre]);
+  if (optica) await db.query('update public.profiles set nombre_optica = $1 where id = $2', [optica, id]);
+  usuarios['tok-' + id] = { id, email };
+  return { id, token: 'tok-' + id };
+}
+
+/** Ejecuta SQL como lo hace el navegador: rol authenticated con el usuario en el JWT (RLS + triggers activos). */
+async function comoUsuario(uid, sql, params = []) {
+  return db.raw.transaction(async (t) => {
+    await t.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid]);
+    await t.query('set local role authenticated');
+    return (await t.query(sql, params)).rows;
+  });
+}
+async function codigoError(fn) {
+  try { await fn(); } catch (e) { return e.code; }
+  return null;
+}
+
+const A = await crearOptica('fer@optica.test', 'Fernanda', 'Óptica Centro');
+const B = await crearOptica('ana@optica.test', 'Ana', 'Óptica Norte');
+const ADMIN = await crearOptica('nico@admin.test', 'Nico', 'LUMINA');
+
+// ---------- prueba gratis ----------
+let yo = await call(A.token, 'GET', '/yo');
+assert.equal(yo.suscripcion.estado, 'prueba'); assert.equal(yo.suscripcion.dias, 7); assert.equal(yo.suscripcion.precio, 15000);
+assert.equal(yo.es_admin, false);
+assert.equal((await call(ADMIN.token, 'GET', '/yo')).es_admin, true);
+await call(null, 'GET', '/yo', null, 401);
+await call('tok-falso', 'GET', '/yo', null, 401);
+await call(A.token, 'GET', '/admin/opticas', null, 403);
+
+// el óptico no puede marcarse como pago ni escribir pagos (solo el servidor)
+assert.equal(await codigoError(() => comoUsuario(A.id, `update public.profiles set exento = true where id = $1`, [A.id])), '42501'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `update public.profiles set pagado_hasta = now() + interval '1 year' where id = $1`, [A.id])), '42501'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `insert into public.pagos (id, optico_id, monto) values ('x', $1, 1)`, [A.id])), '42501'); paso();
+await comoUsuario(A.id, `update public.profiles set telefono = '123' where id = $1`, [A.id]); paso(); // sus datos sí
+const [pac] = await comoUsuario(A.id, `insert into public.pacientes (nombre_completo) values ('Juan Pérez') returning id`); paso();
+
+// ---------- prueba → gracia → vencida ----------
+await db.query(`update public.profiles set prueba_hasta = now() - interval '2 days' where id = $1`, [A.id]);
+yo = await call(A.token, 'GET', '/yo');
+assert.equal(yo.suscripcion.estado, 'gracia'); assert.equal(yo.suscripcion.dias, 1); assert.equal(yo.suscripcion.motivo, 'prueba');
+await comoUsuario(A.id, `insert into public.pacientes (nombre_completo) values ('En gracia')`); paso(); // en gracia sigue usando todo
+
+await db.query(`update public.profiles set prueba_hasta = now() - interval '4 days' where id = $1`, [A.id]);
+yo = await call(A.token, 'GET', '/yo');
+assert.equal(yo.suscripcion.estado, 'vencida'); assert.equal(yo.suscripcion.puede_escribir, false);
+// escribir da 402 (PT402 → PostgREST responde HTTP 402) en todas las tablas; leer funciona
+assert.equal(await codigoError(() => comoUsuario(A.id, `insert into public.pacientes (nombre_completo) values ('Bloqueado')`)), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `update public.pacientes set telefono = '1' where id = $1`, [pac.id])), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `delete from public.pacientes where id = $1`, [pac.id])), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `insert into public.inventario (nombre_producto, tipo_producto, precio_venta) values ('Armazón', 'Armazón', 1)`)), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `insert into public.citas (paciente_id, fecha_hora) values ($1, now())`, [pac.id])), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `insert into public.prescripciones (paciente_id, diagnostico) values ($1, 'Miopía')`, [pac.id])), 'PT402'); paso();
+assert.equal(await codigoError(() => comoUsuario(A.id, `update public.profiles set telefono = '9' where id = $1`, [A.id])), 'PT402'); paso();
+assert.equal((await comoUsuario(A.id, 'select * from public.pacientes')).length, 2); paso();
+// la regla SQL coincide con la de JS
+assert.equal((await db.query('select public.puede_escribir($1) as p', [A.id]))[0].p, false); paso();
+// otra óptica no se ve afectada y no ve los datos de A
+await comoUsuario(B.id, `insert into public.pacientes (nombre_completo) values ('Paciente de B')`); paso();
+assert.equal((await comoUsuario(B.id, 'select * from public.pacientes')).length, 1); paso();
+assert.equal((await call(B.token, 'GET', '/yo')).suscripcion.estado, 'prueba');
+
+// ---------- suscribirse con Mercado Pago ----------
+await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'mal' }, 400);
+const errMp = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'sin-mp@x.com' }, 400);
+assert.match(errMp.error, /no corresponde a una cuenta de Mercado Pago/);
+const ini = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'Fer@MP.com' });
+assert.equal(ini.url, 'https://mp.test/checkout/pre1');
+assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 15000);
+assert.equal(mpSubs.pre1.auto_recurring.currency_id, 'ARS');
+assert.equal(mpSubs.pre1.auto_recurring.frequency_type, 'months');
+assert.equal(mpSubs.pre1.auto_recurring.start_date, undefined, 'vencida: cobra ya');
+assert.equal(mpSubs.pre1.external_reference, A.id);
+assert.equal(mpSubs.pre1.payer_email, 'fer@mp.com');
+assert.equal(mpSubs.pre1.reason, 'Óptica · Óptica Centro');
+assert.equal(mpSubs.pre1.back_url, 'https://lumina.test/suscripcion?volver=1');
+assert.equal(mpSubs.pre1.status, 'pending');
+assert.match(mpLlamadas.find((l) => l.method === 'POST').headers['X-Idempotency-Key'], /^[0-9a-f-]{36}$/);
+// B todavía está en prueba: el primer cobro es cuando termina
+await call(B.token, 'POST', '/suscripcion/iniciar', { email: 'ana@mp.com' });
+const [pb] = await db.query('select prueba_hasta from public.profiles where id = $1', [B.id]);
+assert.equal(new Date(mpSubs.pre2.auto_recurring.start_date).getTime(), new Date(pb.prueba_hasta).getTime());
+
+// Mercado Pago autoriza y cobra; avisa por webhook (repetido: no debe sumar doble)
+Object.assign(mpSubs.pre1, { status: 'authorized', summarized: { charged_quantity: 1, last_charged_amount: 15000, last_charged_date: new Date().toISOString() } });
+await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
+await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
+await call(null, 'POST', '/mp/webhook?type=subscription_authorized_payment&data.id=777', {});
+await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'no-existe' } }); // siempre 200
+await call(null, 'POST', '/mp/webhook', {});
+let sus = await call(A.token, 'GET', '/suscripcion');
+assert.equal(sus.estado, 'activa'); assert.equal(sus.pagos.length, 1); assert.ok(sus.dias >= 28 && sus.dias <= 31, 'un mes pago');
+assert.equal(sus.mp_estado, 'authorized'); assert.equal(sus.configurado, true);
+await comoUsuario(A.id, `insert into public.pacientes (nombre_completo) values ('Ya pagó')`); paso(); // se desbloquea
+
+// segundo cobro
+mpSubs.pre1.summarized.charged_quantity = 2;
+await call(A.token, 'POST', '/suscripcion/sincronizar');
+sus = await call(A.token, 'GET', '/suscripcion');
+assert.equal(sus.pagos.length, 2); assert.ok(sus.dias >= 58, 'dos meses pagos');
+await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'fer@mp.com' }, 400); // ya suscripto
+
+// cancelar: respeta lo pagado
+await call(A.token, 'POST', '/suscripcion/cancelar');
+sus = await call(A.token, 'GET', '/suscripcion');
+assert.equal(sus.mp_estado, 'cancelled'); assert.equal(sus.estado, 'activa');
+assert.equal(mpSubs.pre1.status, 'cancelled');
+await call(A.token, 'POST', '/suscripcion/cancelar', null, 400);
+
+// cron
+await call(null, 'GET', '/cron/suscripciones', null, 401);
+await call(null, 'GET', '/cron/suscripciones', null, 401, { Authorization: 'Bearer otra' });
+const cr = await call(null, 'GET', '/cron/suscripciones', null, 200, { Authorization: 'Bearer cron-test' });
+assert.equal(cr.revisadas, 1); // solo pre2 (pending); pre1 quedó cancelada
+
+// ---------- panel de administración ----------
+const lista = await call(ADMIN.token, 'GET', '/admin/opticas');
+assert.equal(lista.length, 3);
+const fila = (l, id) => l.find((x) => x.id === id);
+assert.equal(fila(lista, A.id).cobrado, 30000);
+assert.equal(fila(lista, A.id).pacientes_30d, 3);
+assert.equal(fila(lista, B.id).estado, 'prueba');
+assert.equal(fila(lista, B.id).dueno_email, 'ana@optica.test');
+await call(ADMIN.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: true });
+assert.equal((await call(B.token, 'GET', '/yo')).suscripcion.estado, 'exento');
+await call(ADMIN.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: false, sumar_dias: 30, monto: 15000 });
+const b2 = fila(await call(ADMIN.token, 'GET', '/admin/opticas'), B.id);
+assert.ok(b2.dias >= 36, 'prueba + 30 días'); assert.equal(b2.cobrado, 15000); assert.equal(b2.estado, 'activa');
+assert.equal((await call(B.token, 'GET', '/suscripcion')).pagos[0].origen, 'manual');
+await call(A.token, 'PATCH', `/admin/opticas/${B.id}`, { exento: true }, 403);
+await call(ADMIN.token, 'PATCH', '/admin/opticas/no-existe', { exento: true }, 404);
+
+// sin token de Mercado Pago: la pantalla avisa que no está habilitado
+delete process.env.MP_ACCESS_TOKEN;
+assert.equal((await call(B.token, 'GET', '/suscripcion')).configurado, false);
+await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'x@y.com' }, 503);
+
+server.close();
+console.log(`✓ ${ok} pruebas pasaron`);
+process.exit(0);

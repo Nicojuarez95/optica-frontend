@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Users, CalendarDays, Package, Wallet, LogOut, Menu, X, UserCog } from 'lucide-react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Users, CalendarDays, Package, Wallet, LogOut, Menu, X, UserCog, CreditCard, ShieldCheck, Clock, AlertTriangle, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { APP_NAME } from '../lib/constants';
 import { iniciales } from '../lib/format';
@@ -23,9 +23,15 @@ export function Logo({ light = false }) {
 }
 
 function SideNav({ onNavigate }) {
+  const { esAdmin } = useAuth();
+  const items = [
+    ...NAV,
+    { to: '/suscripcion', label: 'Suscripción', icon: CreditCard },
+    ...(esAdmin ? [{ to: '/admin', label: 'Administración', icon: ShieldCheck }] : []),
+  ];
   return (
     <nav className="flex flex-col gap-1">
-      {NAV.map(({ to, label, icon: Icon, end }) => (
+      {items.map(({ to, label, icon: Icon, end }) => (
         <NavLink
           key={to}
           to={to}
@@ -39,6 +45,26 @@ function SideNav({ onNavigate }) {
         </NavLink>
       ))}
     </nav>
+  );
+}
+
+/** Aviso de suscripción arriba de todas las pantallas (cada cuenta es su propio dueño). */
+function AvisoSuscripcion() {
+  const { suscripcion: s } = useAuth();
+  const { pathname } = useLocation();
+  if (!s || ['activa', 'exento'].includes(s.estado) || (s.estado === 'prueba' && s.suscripto)) return null;
+  const dias = `${s.dias} ${s.dias === 1 ? 'día' : 'días'}`;
+  const v = {
+    prueba: { cls: 'border-brand-100 bg-brand-50 text-brand-800', icon: Clock, txt: `Prueba gratis: te ${s.dias === 1 ? 'queda' : 'quedan'} ${dias}.`, cta: 'Suscribirme' },
+    gracia: { cls: 'border-amber-200 bg-amber-50 text-amber-800', icon: AlertTriangle, txt: `Tu ${s.motivo === 'prueba' ? 'prueba gratis terminó' : 'suscripción venció'}. En ${dias} la cuenta pasa a solo lectura.`, cta: 'Pagar ahora' },
+    vencida: { cls: 'border-red-200 bg-red-50 text-red-800', icon: Lock, txt: 'Cuenta en solo lectura: podés ver todo, pero no cargar ni modificar datos. Pagala desde Suscripción.', cta: 'Reactivar' },
+  }[s.estado];
+  return (
+    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm sm:px-6 lg:px-8 ${v.cls}`}>
+      <v.icon className="h-4 w-4 shrink-0" />
+      <span className="flex-1">{v.txt}</span>
+      {pathname !== '/suscripcion' && <Link to="/suscripcion" className="font-semibold underline underline-offset-2">{v.cta}</Link>}
+    </div>
   );
 }
 
@@ -95,6 +121,7 @@ export default function Layout() {
         <Logo />
       </header>
 
+      <AvisoSuscripcion />
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
         <Outlet />
       </main>

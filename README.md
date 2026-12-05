@@ -25,3 +25,14 @@ Los montos `monto_descuento`, `total_neto` y `saldo_pendiente` se calculan en la
 
 Vercel con preset Vite. Variables: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
 `vercel.json` reescribe todas las rutas a `index.html` (SPA).
+
+## Suscripción (Mercado Pago)
+
+Cada óptica tiene 7 días de prueba gratis, después 3 días de gracia y luego queda en **solo lectura** hasta pagar
+($15.000/mes con débito automático de Mercado Pago). Las cuentas con `exento = true` no pagan nunca.
+
+- `server/suscripcion.js`: estados (`estadoSuscripcion`), Mercado Pago (preapproval), webhook, cron y panel de administración.
+- `api/index.js`: única función de Vercel; las rutas viven en `server/api.js` (`/api/yo`, `/api/suscripcion/*`, `/api/mp/webhook`, `/api/cron/suscripciones`, `/api/admin/*`).
+- `supabase/migrations/`: el bloqueo de solo lectura lo hace Postgres (`exigir_suscripcion` → SQLSTATE `PT402`, que Supabase devuelve como HTTP 402).
+  Las columnas de suscripción y la tabla `pagos` solo las escribe el rol `lumina_server`.
+- Pruebas: `npm test` (PGlite en memoria + Mercado Pago simulado).
