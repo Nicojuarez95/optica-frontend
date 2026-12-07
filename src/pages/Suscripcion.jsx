@@ -80,7 +80,7 @@ export default function Suscripcion() {
           {suscripto && (
             <div className="mt-4 flex items-start gap-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-              <span>Débito automático activo con Mercado Pago{data.mp_email ? ` (${data.mp_email})` : ''}. Se cobra {money(data.precio)} por mes, no tenés que hacer nada.</span>
+              <span>Débito automático activo con Mercado Pago{data.mp_email ? ` (${data.mp_email})` : ''}. Se cobran USD {data.precio_usd} por mes en pesos (hoy {money(data.precio)}), no tenés que hacer nada.</span>
             </div>
           )}
 
@@ -96,17 +96,24 @@ export default function Suscripcion() {
 
         <div className="rounded-xl bg-slate-900 p-5 text-white shadow-card">
           <p className="text-sm text-slate-300">Plan {APP_NAME}</p>
-          {data.precio_lista && (
+          {data.precio_lista_usd && (
             <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-slate-400 line-through">{money(data.precio_lista)}</span>
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">{Math.round((1 - data.precio / data.precio_lista) * 100)}% OFF · precio promocional</span>
+              <span className="text-slate-400 line-through">USD {data.precio_lista_usd}</span>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">{Math.round((1 - data.precio_usd / data.precio_lista_usd) * 100)}% OFF · precio promocional</span>
             </p>
           )}
-          <p className="mt-1 text-3xl font-bold tracking-tight">{money(data.precio)}<span className="text-base font-medium text-slate-400"> /mes</span></p>
+          {data.precio ? (
+            <>
+              <p className="mt-1 text-3xl font-bold tracking-tight">USD {data.precio_usd}<span className="text-base font-medium text-slate-400"> /mes</span></p>
+              <p className="mt-1 text-sm text-slate-300">Hoy son <b className="text-white">{money(data.precio)}</b> al dólar {data.dolar_tipo} ({money(data.dolar)})</p>
+            </>
+          ) : (
+            <p className="mt-1 text-3xl font-bold tracking-tight">USD {data.precio_usd || 10}<span className="text-base font-medium text-slate-400"> /mes</span></p>
+          )}
           <ul className="mt-4 space-y-2 text-sm">
             {INCLUYE.map((x) => <li key={x} className="flex gap-2"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-brand-400" />{x}</li>)}
           </ul>
-          <p className="mt-4 text-xs text-slate-400">Pagás con tarjeta de crédito, débito o dinero en cuenta de Mercado Pago. Cancelás cuando quieras.</p>
+          <p className="mt-4 text-xs text-slate-400">Se cobra en pesos y el monto se ajusta al dólar {data.dolar_tipo || 'oficial'} del día. Pagás con tarjeta de crédito, débito o dinero en cuenta de Mercado Pago. Cancelás cuando quieras.</p>
         </div>
       </div>
 
@@ -173,8 +180,9 @@ function PagarModal({ open, onClose, data }) {
       footer={<><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button type="submit" form="form-mp" loading={cargando} icon={ExternalLink}>Ir a Mercado Pago</Button></>}>
       <form id="form-mp" onSubmit={enviar} className="space-y-3">
         <p className="text-sm text-slate-600">
-          Te llevamos a Mercado Pago para que cargues la tarjeta. Se cobra <b>{money(data.precio)} por mes</b> de forma automática
-          {data.estado === 'prueba' ? ', recién cuando termina tu prueba gratis' : ''}.
+          Te llevamos a Mercado Pago para que cargues la tarjeta. Se cobran <b>USD {data.precio_usd} por mes</b> en pesos
+          (hoy <b>{money(data.precio)}</b>) de forma automática{data.estado === 'prueba' ? ', recién cuando termina tu prueba gratis' : ''}.
+          El monto se ajusta al dólar {data.dolar_tipo} del día.
         </p>
         <Input label="Email de tu cuenta de Mercado Pago" type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)}
           hint="Tiene que ser el mismo con el que entrás a Mercado Pago." />
