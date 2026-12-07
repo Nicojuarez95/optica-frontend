@@ -39,7 +39,7 @@ export default function Admin() {
       <PageHeader title="Administración" subtitle={`Todas las ópticas que usan ${APP_NAME}.`} />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Ópticas" value={data.length} icon={Store} hint={`${n('exento')} sin cargo`} />
-        <StatCard label="Con débito automático" value={pagando} icon={CreditCard} tone="green" hint={`≈ ${money(pagando * (data[0]?.precio || 0))} por mes`} />
+        <StatCard label="Con débito automático" value={pagando} icon={CreditCard} tone="green" hint={`≈ ${money(pagando * (data[0]?.precio || 0))} por mes (USD ${pagando * (data[0]?.precio_usd || 0)})`} />
         <StatCard label="En prueba" value={n('prueba')} icon={Clock} tone="violet" />
         <StatCard label="Vencidas" value={n('gracia') + n('vencida')} icon={AlertTriangle} tone="red" hint={`${n('vencida')} en solo lectura`} />
       </div>
@@ -106,7 +106,7 @@ function PagoManual({ a, onClose, onOk }) {
       <form id="form-pm" onSubmit={enviar} className="space-y-3">
         <p className="text-sm text-slate-600">Para cuando te pagan en efectivo o por transferencia: suma días de uso desde lo que ya tenía pago y registra el pago.</p>
         <Input label="Días a sumar" type="number" min="1" required value={dias} onChange={(e) => setDias(e.target.value)} />
-        <Input label="Monto cobrado" type="number" min="0" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="14999" />
+        <Input label="Monto cobrado" type="number" min="0" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="Ej: 16500" />
       </form>
     </Modal>
   );

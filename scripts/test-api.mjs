@@ -7,7 +7,9 @@ delete process.env.DATABASE_URL;
 process.env.MP_ACCESS_TOKEN = 'TEST-falso';
 process.env.ADMIN_USUARIOS = 'nico@admin.test, otro-admin@x.com';
 process.env.CRON_SECRET = 'cron-test';
-process.env.PRECIO_MENSUAL = '14999';
+process.env.PRECIO_USD = '10';
+delete process.env.PRECIO_LISTA_USD;
+process.env.DOLAR_TIPO = 'oficial';
 process.env.APP_URL = 'https://lumina.test';
 process.env.SUPABASE_URL = 'https://supabase.test';
 process.env.SUPABASE_ANON_KEY = 'anon';
@@ -17,6 +19,9 @@ const usuarios = {}; // token -> { id, email }
 // ---- Mercado Pago simulado ----
 const mpSubs = {};
 const mpLlamadas = [];
+// ---- dolarapi.com simulado ----
+let dolarVenta = 1645, dolarApiCaida = false;
+const llamadasDolar = [];
 const fetchReal = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => {
   const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
@@ -24,6 +29,11 @@ globalThis.fetch = async (url, opts = {}) => {
   if (u.startsWith('https://supabase.test/auth/v1/user')) {
     const tok = (opts.headers?.Authorization || '').replace('Bearer ', '');
     return usuarios[tok] ? json(usuarios[tok]) : json({ msg: 'invalid JWT' }, 401);
+  }
+  if (u.startsWith('https://dolarapi.com/v1/dolares/')) {
+    llamadasDolar.push(u);
+    if (dolarApiCaida) return json({ error: 'caído' }, 500);
+    return json({ moneda: 'USD', casa: 'oficial', compra: dolarVenta - 50, venta: dolarVenta, fechaActualizacion: '2026-12-04T18:00:00.000Z' });
   }
   if (!u.startsWith('https://api.mercadopago.com')) return fetchReal(url, opts);
   mpLlamadas.push({ method: opts.method || 'GET', path: new URL(u).pathname, headers: opts.headers });
@@ -44,6 +54,7 @@ globalThis.fetch = async (url, opts = {}) => {
 
 const { handle } = await import('../server/api.js');
 const { getDb } = await import('../server/db.js');
+const { _olvidarCotizacion, aPesos } = await import('../server/dolar.js');
 const db = await getDb();
 const server = http.createServer(handle).listen(0);
 const base = `http://localhost:${server.address().port}/api`;
@@ -90,7 +101,14 @@ const ADMIN = await crearOptica('nico@admin.test', 'Nico', 'LUMINA');
 
 // ---------- prueba gratis ----------
 let yo = await call(A.token, 'GET', '/yo');
-assert.equal(yo.suscripcion.estado, 'prueba'); assert.equal(yo.suscripcion.dias, 7); assert.equal(yo.suscripcion.precio, 14999);
+assert.equal(yo.suscripcion.estado, 'prueba'); assert.equal(yo.suscripcion.dias, 7);
+// precio: 10 USD al dólar oficial de hoy, redondeado a la centena
+assert.equal(aPesos(10, 1645), 16500); assert.equal(aPesos(10, 1612), 16100); paso();
+let sus0 = await call(A.token, 'GET', '/suscripcion');
+assert.equal(sus0.precio, 16500); assert.equal(sus0.precio_usd, 10); assert.equal(sus0.dolar, 1645); assert.equal(sus0.dolar_tipo, 'oficial');
+assert.equal(sus0.precio_lista, null);
+await call(B.token, 'GET', '/suscripcion');
+assert.equal(llamadasDolar.length, 1, 'la cotización se cachea');
 assert.equal(yo.es_admin, false);
 assert.equal((await call(ADMIN.token, 'GET', '/yo')).es_admin, true);
 await call(null, 'GET', '/yo', null, 401);
@@ -135,7 +153,7 @@ const errMp = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'sin-
 assert.match(errMp.error, /no corresponde a una cuenta de Mercado Pago/);
 const ini = await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'Fer@MP.com' });
 assert.equal(ini.url, 'https://mp.test/checkout/pre1');
-assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 14999);
+assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 16500);
 assert.equal(mpSubs.pre1.auto_recurring.currency_id, 'ARS');
 assert.equal(mpSubs.pre1.auto_recurring.frequency_type, 'months');
 assert.equal(mpSubs.pre1.auto_recurring.start_date, undefined, 'vencida: cobra ya');
@@ -151,7 +169,7 @@ const [pb] = await db.query('select prueba_hasta from public.profiles where id =
 assert.equal(new Date(mpSubs.pre2.auto_recurring.start_date).getTime(), new Date(pb.prueba_hasta).getTime());
 
 // Mercado Pago autoriza y cobra; avisa por webhook (repetido: no debe sumar doble)
-Object.assign(mpSubs.pre1, { status: 'authorized', summarized: { charged_quantity: 1, last_charged_amount: 14999, last_charged_date: new Date().toISOString() } });
+Object.assign(mpSubs.pre1, { status: 'authorized', summarized: { charged_quantity: 1, last_charged_amount: 16500, last_charged_date: new Date().toISOString() } });
 await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
 await call(null, 'POST', '/mp/webhook', { type: 'subscription_preapproval', data: { id: 'pre1' } });
 await call(null, 'POST', '/mp/webhook?type=subscription_authorized_payment&data.id=777', {});
@@ -176,17 +194,27 @@ assert.equal(sus.mp_estado, 'cancelled'); assert.equal(sus.estado, 'activa');
 assert.equal(mpSubs.pre1.status, 'cancelled');
 await call(A.token, 'POST', '/suscripcion/cancelar', null, 400);
 
-// cron
+// cron: el débito automático activo se ajusta al dólar del día
+Object.assign(mpSubs.pre2, { status: 'authorized' });
+dolarVenta = 1700; _olvidarCotizacion();
 await call(null, 'GET', '/cron/suscripciones', null, 401);
 await call(null, 'GET', '/cron/suscripciones', null, 401, { Authorization: 'Bearer otra' });
 const cr = await call(null, 'GET', '/cron/suscripciones', null, 200, { Authorization: 'Bearer cron-test' });
-assert.equal(cr.revisadas, 1); // solo pre2 (pending); pre1 quedó cancelada
+assert.equal(cr.revisadas, 1); // solo pre2; pre1 quedó cancelada
+assert.equal(cr.actualizadas, 1); assert.equal(cr.precio, 17000);
+assert.equal(mpSubs.pre2.auto_recurring.transaction_amount, 17000);
+assert.equal(mpSubs.pre1.auto_recurring.transaction_amount, 16500, 'la cancelada no se toca');
+assert.equal((await call(null, 'GET', '/cron/suscripciones', null, 200, { Authorization: 'Bearer cron-test' })).actualizadas, 0, 'sin cambios no vuelve a actualizar');
+// si dolarapi.com no responde, se usa la última cotización guardada
+dolarApiCaida = true; _olvidarCotizacion();
+assert.equal((await call(A.token, 'GET', '/suscripcion')).precio, 17000);
+dolarApiCaida = false; _olvidarCotizacion();
 
 // ---------- panel de administración ----------
 const lista = await call(ADMIN.token, 'GET', '/admin/opticas');
 assert.equal(lista.length, 3);
 const fila = (l, id) => l.find((x) => x.id === id);
-assert.equal(fila(lista, A.id).cobrado, 29998);
+assert.equal(fila(lista, A.id).cobrado, 33000);
 assert.equal(fila(lista, A.id).pacientes_30d, 3);
 assert.equal(fila(lista, B.id).estado, 'prueba');
 assert.equal(fila(lista, B.id).dueno_email, 'ana@optica.test');

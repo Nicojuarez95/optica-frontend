@@ -3,18 +3,18 @@
 //
 // Variables de entorno:
 //   MP_ACCESS_TOKEN  credencial de producción de la aplicación de Mercado Pago (APP_USR-...)
-//   PRECIO_MENSUAL   precio en pesos (por defecto 14999)
-//   PRECIO_LISTA     precio de lista que se muestra tachado como descuento (por defecto 25000; 0 = sin descuento)
+//   PRECIO_USD       precio mensual en dólares (por defecto 10), cobrado en pesos al dólar del día (ver dolar.js)
+//   DOLAR_TIPO       cotización: oficial (por defecto), blue, bolsa, tarjeta
+//   PRECIO_LISTA_USD precio de lista en dólares para mostrar tachado (opcional)
 //   APP_URL          URL pública de la app (para volver desde Mercado Pago)
 //   CRON_SECRET      lo manda Vercel Cron para el chequeo diario
 //   ADMIN_USUARIOS   emails (separados por coma) que ven el panel de administración
 
 import { randomUUID } from 'node:crypto';
+import { precioDelMes } from './dolar.js';
 
 const DIA = 86_400_000;
 export const DIAS_GRACIA = 3;
-export const precioMensual = () => Number(process.env.PRECIO_MENSUAL) || 14999;
-export const precioLista = () => { const v = Number(process.env.PRECIO_LISTA ?? 25000) || 0; return v > precioMensual() ? v : null; };
 const MP_API = 'https://api.mercadopago.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,8 +25,9 @@ const sumarMes = (ms) => { const d = new Date(ms); d.setMonth(d.getMonth() + 1);
  * Estado de la cuenta a partir de la fila de la óptica. Función pura.
  * La misma regla está en SQL (public.puede_escribir) para bloquear las escrituras del navegador.
  */
-export function estadoSuscripcion(a, ahora = Date.now()) {
-  const base = { precio: precioMensual(), precio_lista: precioLista(), suscripto: a.mp_estado === 'authorized' };
+export function estadoSuscripcion(a, { ahora = Date.now(), precio = null } = {}) {
+  // `precio` viene de precioDelMes() (pesos al dólar del día); sin él, el estado igual se calcula
+  const base = { ...(precio || { precio: null }), suscripto: a.mp_estado === 'authorized' };
   if (a.exento) return { ...base, estado: 'exento', puede_escribir: true };
   const pagado = t(a.pagado_hasta), prueba = t(a.prueba_hasta);
   if (pagado > ahora) return { ...base, estado: 'activa', vence: new Date(pagado).toISOString(), dias: Math.ceil((pagado - ahora) / DIA), puede_escribir: true };
@@ -99,7 +100,7 @@ export async function sincronizarPreapproval(db, fail, id) {
       await tx.query('update public.pagos set cubre_hasta = $1 where id = $2', [hasta.toISOString(), `${pre.id}#${n}`]);
     });
   }
-  return oid;
+  return { oid, pre };
 }
 
 /* ---------------- rutas ---------------- */
@@ -112,10 +113,11 @@ export function rutasSuscripcion({ ruta, fail }) {
 
   ruta('GET', '/suscripcion', async ({ db, u }) => {
     let a = await filaOptica(db, u.id);
-    let est = estadoSuscripcion(a);
+    const precio = await precioDelMes(db);
+    let est = estadoSuscripcion(a, { precio });
     // si tiene suscripción en MP y no figura activa, revisamos por si ya se cobró
     if (a.mp_preapproval_id && process.env.MP_ACCESS_TOKEN && !['activa', 'exento'].includes(est.estado)) {
-      try { await sincronizarPreapproval(db, fail, a.mp_preapproval_id); a = await filaOptica(db, u.id); est = estadoSuscripcion(a); }
+      try { await sincronizarPreapproval(db, fail, a.mp_preapproval_id); a = await filaOptica(db, u.id); est = estadoSuscripcion(a, { precio }); }
       catch (e) { console.error('sync', e.message); }
     }
     const pagos = await db.query('select id, monto, origen, fecha, cubre_hasta from public.pagos where optico_id = $1 order by fecha desc limit 24', [u.id]);
@@ -127,6 +129,8 @@ export function rutasSuscripcion({ ruta, fail }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Poné el email de tu cuenta de Mercado Pago');
     const a = await filaOptica(db, u.id);
     if (a.exento) fail(400, 'Tu cuenta no necesita suscripción');
+    const precio = await precioDelMes(db);
+    if (!precio) fail(503, 'No pudimos obtener la cotización del dólar. Probá de nuevo en unos minutos.');
     if (a.mp_estado === 'authorized') fail(400, 'Ya tenés una suscripción activa');
     const appUrl = (process.env.APP_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/$/, '');
     // si todavía le quedan días (prueba o pago), el primer cobro es cuando se terminan
@@ -141,7 +145,7 @@ export function rutasSuscripcion({ ruta, fail }) {
         status: 'pending',
         auto_recurring: {
           frequency: 1, frequency_type: 'months',
-          transaction_amount: precioMensual(), currency_id: 'ARS',
+          transaction_amount: precio.precio, currency_id: 'ARS',
           ...(inicio > Date.now() + 3_600_000 ? { start_date: new Date(inicio).toISOString() } : {}),
         },
       },
@@ -153,7 +157,7 @@ export function rutasSuscripcion({ ruta, fail }) {
   ruta('POST', '/suscripcion/sincronizar', async ({ db, u }) => {
     const a = await filaOptica(db, u.id);
     if (a.mp_preapproval_id) await sincronizarPreapproval(db, fail, a.mp_preapproval_id);
-    return estadoSuscripcion(await filaOptica(db, u.id));
+    return estadoSuscripcion(await filaOptica(db, u.id), { precio: await precioDelMes(db) });
   });
 
   ruta('POST', '/suscripcion/cancelar', async ({ db, u }) => {
@@ -188,9 +192,22 @@ export function rutasSuscripcion({ ruta, fail }) {
   ruta('GET', '/cron/suscripciones', async ({ db, req }) => {
     if (!process.env.CRON_SECRET || req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) fail(401, 'No autorizado');
     const filas = await db.query(`select mp_preapproval_id from public.profiles where mp_preapproval_id is not null and mp_estado in ('authorized', 'pending', 'paused')`);
-    let ok = 0;
-    for (const f of filas) { try { await sincronizarPreapproval(db, fail, f.mp_preapproval_id); ok++; } catch (e) { console.error('cron', e.message); } }
-    return { revisadas: ok };
+    // el monto de cada débito automático se ajusta al dólar del día (Mercado Pago cobra el monto vigente)
+    const precio = await precioDelMes(db);
+    let ok = 0, actualizadas = 0;
+    for (const f of filas) {
+      try {
+        const r = await sincronizarPreapproval(db, fail, f.mp_preapproval_id);
+        ok++;
+        if (precio && r?.pre?.status === 'authorized' && Number(r.pre.auto_recurring?.transaction_amount) !== precio.precio) {
+          await mp(fail, `/preapproval/${encodeURIComponent(r.pre.id)}`, {
+            method: 'PUT', body: { auto_recurring: { transaction_amount: precio.precio, currency_id: 'ARS' } },
+          });
+          actualizadas++;
+        }
+      } catch (e) { console.error('cron', e.message); }
+    }
+    return { revisadas: ok, actualizadas, precio: precio?.precio ?? null, dolar: precio?.dolar ?? null };
   }, { publica: true });
 
   /* ---- panel de administración (solo ADMIN_USUARIOS) ---- */
@@ -207,7 +224,8 @@ export function rutasSuscripcion({ ruta, fail }) {
               (select coalesce(sum(monto), 0) from public.pagos g where g.optico_id = p.id) as cobrado
          from public.profiles p
         order by p.created_at desc`);
-    return filas.map((a) => ({ ...a, ...estadoSuscripcion(a) }));
+    const precio = await precioDelMes(db);
+    return filas.map((a) => ({ ...a, ...estadoSuscripcion(a, { precio }) }));
   });
 
   ruta('PATCH', '/admin/opticas/:id', async ({ db, u, p, body }) => {
