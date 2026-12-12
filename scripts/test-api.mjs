@@ -232,6 +232,101 @@ delete process.env.MP_ACCESS_TOKEN;
 assert.equal((await call(B.token, 'GET', '/suscripcion')).configurado, false);
 await call(A.token, 'POST', '/suscripcion/iniciar', { email: 'x@y.com' }, 503);
 
+// ---------- Sua Central ----------
+{
+  const CLAVE = (await import('node:crypto')).randomBytes(32).toString('base64url');
+  process.env.CENTRAL_API_KEY = CLAVE;
+  await call(null, 'GET', '/central/resumen', null, 401);
+  await call('clave-equivocada-pero-bien-larga-0000', 'GET', '/central/resumen', null, 401);
+  await call(A.token, 'GET', '/central/resumen', null, 401); // la sesión de una óptica no sirve
+  await call(null, 'POST', '/central/accion', { accion: 'suspender', cuenta_id: B.id }, 401);
+
+  const C = await crearOptica('caro@optica.test', 'Caro', 'Óptica Sur');
+  await call(C.token, 'GET', '/yo'); // anota el último uso
+  const res = await call(CLAVE, 'GET', '/central/resumen');
+  const esFecha = (v) => v === null || /^\d{4}-\d{2}-\d{2}$/.test(v);
+  assert.deepEqual(Object.keys(res).sort(), ['app', 'base_de_datos', 'cuentas', 'dependencias', 'generado', 'pagos', 'version_app', 'version_estandar']);
+  assert.equal(res.app, 'lumina'); assert.equal(res.version_app, '2.0.0'); assert.equal(res.version_estandar, 1);
+  assert.ok(!Number.isNaN(Date.parse(res.generado)));
+  const [{ n: opticas }] = await db.query('select count(*)::int as n from public.profiles');
+  assert.equal(res.cuentas.length, opticas);
+  for (const c of res.cuentas) {
+    // solo datos de la cuenta de la óptica
+    assert.deepEqual(Object.keys(c).sort(), ['alta', 'email', 'estado', 'fin_prueba', 'id', 'negocio', 'proximo_cobro', 'ultimo_pago', 'ultimo_uso', 'usuarios']);
+    assert.ok(['prueba', 'activa', 'vencida', 'cancelada', 'sin_cargo'].includes(c.estado));
+    assert.ok([c.alta, c.fin_prueba, c.proximo_cobro, c.ultimo_pago, c.ultimo_uso].every(esFecha));
+    assert.equal(c.usuarios, 1);
+  }
+  const cC = res.cuentas.find((c) => c.id === C.id);
+  assert.deepEqual([cC.negocio, cC.email, cC.estado, cC.proximo_cobro, cC.ultimo_pago], ['Óptica Sur', 'caro@optica.test', 'prueba', null, null]);
+  assert.ok(cC.ultimo_uso && cC.alta && cC.fin_prueba, 'último uso, alta y fin de prueba');
+  assert.ok(res.pagos.length > 0 && res.pagos.every((p) => /^\d{4}-\d{2}-\d{2}$/.test(p.fecha) && p.estado === 'aprobado' && p.monto_usd === 0 && ['mercado_pago', 'manual'].includes(p.medio)));
+  assert.ok(res.pagos.every((p) => Object.keys(p).sort().join() === 'cuenta_id,estado,fecha,id,medio,monto_ars,monto_usd'));
+  assert.ok(res.base_de_datos.ok === true && res.base_de_datos.latencia_ms >= 0 && res.base_de_datos.migraciones_pendientes === 0);
+  assert.ok(res.dependencias.node && res.dependencias.vite && res.dependencias.react);
+  const cuantos = res.pagos.length;
+  await db.query(`insert into public.pagos (id, optico_id, monto, fecha) values ('viejo', $1, 100, now() - interval '14 months')`, [C.id]);
+  assert.equal((await call(CLAVE, 'GET', '/central/resumen')).pagos.length, cuantos, 'solo los últimos 13 meses');
+  const conPago = res.cuentas.find((c) => c.ultimo_pago);
+  assert.ok(conPago, 'alguna cuenta tiene último pago');
+
+  const accion = (b, esperado) => call(CLAVE, 'POST', '/central/accion', b, esperado);
+  const estadoDe = async (id) => (await call(CLAVE, 'GET', '/central/resumen')).cuentas.find((c) => c.id === id).estado;
+  await accion({ accion: 'borrar_todo', cuenta_id: C.id }, 400);
+  await accion({ accion: 'suspender', cuenta_id: 'no-es-un-id' }, 400);
+  await accion({ accion: 'suspender', cuenta_id: '00000000-0000-4000-8000-000000000000' }, 404);
+  await accion({ accion: 'extender_prueba', cuenta_id: C.id }, 400);
+
+  // suspender: solo lectura para el servidor y para el navegador (trigger de Postgres)
+  await comoUsuario(C.id, `insert into public.pacientes (nombre_completo) values ('Antes de suspender')`);
+  assert.equal((await accion({ accion: 'suspender', cuenta_id: C.id })).estado, 'vencida');
+  const sus = (await call(C.token, 'GET', '/yo')).suscripcion;
+  assert.deepEqual([sus.estado, sus.motivo, sus.puede_escribir], ['vencida', 'suspendida', false]);
+  assert.equal(await codigoError(() => comoUsuario(C.id, `insert into public.pacientes (nombre_completo) values ('No debería')`)), 'PT402'); paso();
+  assert.equal((await comoUsuario(C.id, 'select count(*)::int as n from public.pacientes'))[0].n, 1, 'suspendida: sigue pudiendo ver'); paso();
+  // sin cargo no le gana a la suspensión
+  await accion({ accion: 'marcar_sin_cargo', cuenta_id: C.id });
+  assert.equal(await estadoDe(C.id), 'vencida');
+  assert.equal(await codigoError(() => comoUsuario(C.id, `insert into public.pacientes (nombre_completo) values ('Tampoco')`)), 'PT402'); paso();
+  assert.equal((await accion({ accion: 'reactivar', cuenta_id: C.id })).estado, 'sin_cargo');
+  await comoUsuario(C.id, `insert into public.pacientes (nombre_completo) values ('Reactivada')`); paso();
+  assert.equal((await call(C.token, 'GET', '/yo')).suscripcion.estado, 'exento');
+  assert.equal((await accion({ accion: 'quitar_sin_cargo', cuenta_id: C.id })).estado, 'prueba');
+
+  // extender prueba
+  const antes = (await call(CLAVE, 'GET', '/central/resumen')).cuentas.find((c) => c.id === C.id).fin_prueba;
+  await accion({ accion: 'extender_prueba', cuenta_id: C.id, dias: 10 });
+  const despues = (await call(CLAVE, 'GET', '/central/resumen')).cuentas.find((c) => c.id === C.id).fin_prueba;
+  assert.equal(Math.round((Date.parse(despues) - Date.parse(antes)) / 86_400_000), 10);
+  assert.equal((await call(C.token, 'GET', '/yo')).suscripcion.dias, 17);
+  await db.query(`update public.profiles set prueba_hasta = now() - interval '1 day' where id = $1`, [C.id]);
+  assert.equal(await estadoDe(C.id), 'vencida', 'en días de gracia se informa vencida');
+  assert.equal((await accion({ accion: 'extender_prueba', cuenta_id: C.id, dias: 3 })).estado, 'prueba');
+  assert.equal((await call(C.token, 'GET', '/yo')).suscripcion.dias, 3, 'una prueba terminada se extiende desde hoy');
+
+  // marcar sin cargo da de baja el débito automático
+  process.env.MP_ACCESS_TOKEN = 'TEST-falso'; dolarApiCaida = false;
+  const D = await crearOptica('dani@optica.test', 'Dani', 'Óptica Oeste');
+  const { url } = await call(D.token, 'POST', '/suscripcion/iniciar', { email: 'dani@mp.test' });
+  const preId = url.split('/').pop();
+  mpSubs[preId].status = 'authorized';
+  await call(D.token, 'POST', '/suscripcion/sincronizar');
+  assert.equal((await accion({ accion: 'marcar_sin_cargo', cuenta_id: D.id })).estado, 'sin_cargo');
+  assert.equal(mpSubs[preId].status, 'cancelled', 'se canceló el débito en Mercado Pago'); paso();
+
+  // registro con fecha, que las ópticas no pueden leer ni tocar
+  const reg = await db.query('select cuenta_id, accion, detalle, fecha from public.central_registro order by id');
+  assert.deepEqual(reg.map((r) => r.accion), ['suspender', 'marcar_sin_cargo', 'reactivar', 'quitar_sin_cargo', 'extender_prueba', 'extender_prueba', 'marcar_sin_cargo']);
+  assert.ok(reg.every((r) => r.fecha)); assert.equal(reg[4].detalle.dias, 10); assert.equal(reg[6].detalle.debito_cancelado, true);
+  assert.ok(await codigoError(() => comoUsuario(C.id, 'select * from public.central_registro')), 'una óptica no puede leer el registro'); paso();
+  assert.ok(await codigoError(() => comoUsuario(C.id, 'update public.profiles set suspendida = false, exento = true where id = $1', [C.id])), 'una óptica no puede tocar su suspensión'); paso();
+
+  delete process.env.CENTRAL_API_KEY;
+  await call(CLAVE, 'GET', '/central/resumen', null, 401);
+  process.env.CENTRAL_API_KEY = 'corta';
+  await call('corta', 'GET', '/central/resumen', null, 401);
+}
+
 server.close();
 console.log(`✓ ${ok} pruebas pasaron`);
 process.exit(0);

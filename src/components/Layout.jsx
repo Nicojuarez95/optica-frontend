@@ -57,7 +57,9 @@ function AvisoSuscripcion() {
   const v = {
     prueba: { cls: 'border-brand-100 bg-brand-50 text-brand-800', icon: Clock, txt: `Prueba gratis: te ${s.dias === 1 ? 'queda' : 'quedan'} ${dias}.`, cta: 'Suscribirme' },
     gracia: { cls: 'border-amber-200 bg-amber-50 text-amber-800', icon: AlertTriangle, txt: `Tu ${s.motivo === 'prueba' ? 'prueba gratis terminó' : 'suscripción venció'}. En ${dias} la cuenta pasa a solo lectura.`, cta: 'Pagar ahora' },
-    vencida: { cls: 'border-red-200 bg-red-50 text-red-800', icon: Lock, txt: 'Cuenta en solo lectura: podés ver todo, pero no cargar ni modificar datos. Pagala desde Suscripción.', cta: 'Reactivar' },
+    vencida: s.motivo === 'suspendida'
+      ? { cls: 'border-red-200 bg-red-50 text-red-800', icon: Lock, txt: 'Cuenta suspendida: podés ver todo, pero no cargar ni modificar datos. Escribinos para reactivarla.', cta: 'Ver suscripción' }
+      : { cls: 'border-red-200 bg-red-50 text-red-800', icon: Lock, txt: 'Cuenta en solo lectura: podés ver todo, pero no cargar ni modificar datos. Pagala desde Suscripción.', cta: 'Reactivar' },
   }[s.estado];
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm sm:px-6 lg:px-8 ${v.cls}`}>
