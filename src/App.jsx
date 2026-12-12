@@ -4,6 +4,8 @@ import Layout from './components/Layout';
 import { Spinner } from './components/ui';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import Recuperar from './pages/Recuperar';
+import Restablecer from './pages/Restablecer';
 import Dashboard from './pages/Dashboard';
 import Pacientes from './pages/Pacientes';
 import PacienteDetalle from './pages/PacienteDetalle';
@@ -39,7 +41,10 @@ export default function App() {
       <Route element={<PublicOnly />}>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/recuperar" element={<Recuperar />} />
       </Route>
+      {/* destino del enlace de recuperación: entra con sesión pero sin pasar por el panel */}
+      <Route path="/restablecer" element={<Restablecer />} />
       <Route element={<Protected />}>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />

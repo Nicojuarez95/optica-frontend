@@ -37,6 +37,9 @@ export default function Login() {
         <ErrorBox>{error}</ErrorBox>
         <Input label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="tu@email.com" />
         <Input label="Contraseña" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required placeholder="••••••••" />
+        <div className="-mt-2 text-right">
+          <Link to="/recuperar" state={{ email }} className="text-sm font-medium text-brand-600 hover:underline">¿Olvidaste tu contraseña?</Link>
+        </div>
         <Button type="submit" size="lg" loading={loading} icon={LogIn} className="w-full">Ingresar</Button>
       </form>
     </AuthShell>
