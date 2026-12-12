@@ -50,7 +50,20 @@ export function AuthProvider({ children }) {
       password,
       options: { data: { name: name.trim() }, emailRedirectTo: `${window.location.origin}/login` },
     }));
+    // Si el email ya está registrado, Supabase responde "ok" sin mandar mail (para no revelar cuentas):
+    // lo reconocemos porque el usuario vuelve sin identidades.
+    if (data.user && !data.session && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      const e = new Error('Ya existe una cuenta con ese email. Ingresá con tu contraseña o recuperala desde "¿Olvidaste tu contraseña?".');
+      e.code = 'email_registrado';
+      throw e;
+    }
     return { needsConfirmation: !data.session };
+  };
+
+  const resetPassword = async (email) => {
+    unwrap(await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: `${window.location.origin}/restablecer`,
+    }));
   };
 
   const signOut = () => supabase.auth.signOut();
@@ -62,7 +75,7 @@ export function AuthProvider({ children }) {
   };
 
   const value = {
-    session, user: session?.user ?? null, profile, loading, signIn, signUp, signOut, updateProfile,
+    session, user: session?.user ?? null, profile, loading, signIn, signUp, signOut, updateProfile, resetPassword,
     suscripcion: cuenta.suscripcion, esAdmin: cuenta.esAdmin, refrescar,
   };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

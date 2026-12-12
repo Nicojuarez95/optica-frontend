@@ -10,6 +10,7 @@ export default function Register() {
   const navigate = useNavigate();
   const [form, setForm] = useState({ name: '', email: '', password: '', confirm: '' });
   const [error, setError] = useState('');
+  const [yaRegistrado, setYaRegistrado] = useState(false);
   const [loading, setLoading] = useState(false);
   const [pendingEmail, setPendingEmail] = useState('');
 
@@ -17,7 +18,7 @@ export default function Register() {
 
   const onSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    setError(''); setYaRegistrado(false);
     if (form.password.length < 6) return setError('La contraseña debe tener al menos 6 caracteres.');
     if (form.password !== form.confirm) return setError('Las contraseñas no coinciden.');
     setLoading(true);
@@ -27,6 +28,7 @@ export default function Register() {
       else navigate('/', { replace: true });
     } catch (err) {
       setError(err.message);
+      setYaRegistrado(err.code === 'email_registrado');
     } finally {
       setLoading(false);
     }
@@ -51,6 +53,12 @@ export default function Register() {
     >
       <form onSubmit={onSubmit} className="space-y-4">
         <ErrorBox>{error}</ErrorBox>
+        {yaRegistrado && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <Link to="/login" className="font-medium text-brand-600 hover:underline">Ingresar</Link>
+            <Link to="/recuperar" state={{ email: form.email }} className="font-medium text-brand-600 hover:underline">Recuperar contraseña</Link>
+          </div>
+        )}
         <Input label="Nombre completo" value={form.name} onChange={set('name')} required placeholder="Ej: Laura Gómez" autoComplete="name" />
         <Input label="Email" type="email" value={form.email} onChange={set('email')} required placeholder="tu@email.com" autoComplete="email" />
         <Input label="Contraseña" type="password" value={form.password} onChange={set('password')} required hint="Mínimo 6 caracteres" autoComplete="new-password" />
