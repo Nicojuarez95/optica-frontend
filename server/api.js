@@ -3,6 +3,7 @@
 // Regla de oro: la óptica sale siempre del token de sesión de Supabase, nunca de algo que mande el cliente.
 import { getDb } from './db.js';
 import { esAdmin, estadoSuscripcion, rutasSuscripcion } from './suscripcion.js';
+import { rutasCentral } from './central.js';
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -26,11 +27,11 @@ async function usuarioDesdeToken(db, req) {
   const au = await usuarioDeSupabase(token);
   if (!au) fail(401, 'La sesión venció, volvé a ingresar');
   const [p] = await db.query(
-    'select id, name, email, prueba_hasta, pagado_hasta, exento, mp_estado from public.profiles where id = $1', [au.id]);
+    'select id, name, email, prueba_hasta, pagado_hasta, exento, suspendida, mp_estado from public.profiles where id = $1', [au.id]);
   if (!p) fail(401, 'Usuario inexistente');
-  const { prueba_hasta, pagado_hasta, exento, mp_estado, ...resto } = p;
+  const { prueba_hasta, pagado_hasta, exento, suspendida, mp_estado, ...resto } = p;
   const u = { ...resto, email: au.email || p.email };
-  return { ...u, suscripcion: estadoSuscripcion({ prueba_hasta, pagado_hasta, exento, mp_estado }), es_admin: esAdmin(u) };
+  return { ...u, suscripcion: estadoSuscripcion({ prueba_hasta, pagado_hasta, exento, suspendida, mp_estado }), es_admin: esAdmin(u) };
 }
 
 /* ---------------- rutas ---------------- */
@@ -42,9 +43,17 @@ const ruta = (metodo, patron, fn, { publica = false } = {}) => {
 };
 
 // Datos de la sesión: estado de la suscripción y si es administrador
-ruta('GET', '/yo', async ({ u }) => ({ id: u.id, email: u.email, suscripcion: u.suscripcion, es_admin: u.es_admin }));
+ruta('GET', '/yo', async ({ db, u }) => {
+  // último uso de la cuenta (lo lee Sua Central): se anota a lo sumo una vez por hora
+  await db.query(`update public.profiles set ultimo_acceso = now() where id = $1 and (ultimo_acceso is null or ultimo_acceso < now() - interval '1 hour')`, [u.id])
+    .catch((e) => console.error('último acceso', e.message));
+  return { id: u.id, email: u.email, suscripcion: u.suscripcion, es_admin: u.es_admin };
+});
 
 rutasSuscripcion({ ruta, fail });
+
+// Sua Central (panel del dueño de LUMINA)
+rutasCentral({ ruta, fail });
 
 /* ---------------- handler ---------------- */
 async function leerBody(req) {
@@ -81,6 +90,7 @@ export async function handle(req, res) {
     // Cuenta vencida: solo lectura. Acá solo hay rutas de suscripción (siempre permitidas) y de admin;
     // el bloqueo de los datos de la óptica lo hace Postgres (trigger exigir_suscripcion → HTTP 402).
     if (u && metodo !== 'GET' && !u.suscripcion.puede_escribir && !u.es_admin && !/^\/(suscripcion|yo)(\/|$)/.test(ruta_)) {
+      if (u.suscripcion.motivo === 'suspendida') fail(402, 'Tu cuenta está suspendida y quedó en solo lectura. Escribinos para reactivarla.');
       fail(402, 'Tu cuenta está en solo lectura porque venció la suscripción. Pagala desde "Suscripción" para seguir cargando datos.');
     }
     const data = await encontrada.fn({ db, u, q, p, body, req });

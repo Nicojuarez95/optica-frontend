@@ -37,3 +37,14 @@ Cada óptica tiene 7 días de prueba gratis, después 3 días de gracia y luego 
 - `supabase/migrations/`: el bloqueo de solo lectura lo hace Postgres (`exigir_suscripcion` → SQLSTATE `PT402`, que Supabase devuelve como HTTP 402).
   Las columnas de suscripción y la tabla `pagos` solo las escribe el rol `lumina_server`.
 - Pruebas: `npm test` (PGlite en memoria + Mercado Pago simulado).
+
+## Sua Central
+
+El panel privado del dueño se conecta por dos rutas, las dos con `Authorization: Bearer <CENTRAL_API_KEY>` (`server/central.js`):
+
+- `GET /api/central/resumen`: ópticas (nombre, email, estado, fechas), pagos de la suscripción de los últimos 13 meses, salud de la base y versiones. Nada de pacientes, recetas ni turnos.
+- `POST /api/central/accion`: `marcar_sin_cargo`, `quitar_sin_cargo`, `extender_prueba` (con `dias`), `suspender` y `reactivar` sobre un `cuenta_id`. Cada una queda en la tabla `central_registro`.
+
+Una cuenta **suspendida** queda en solo lectura (también para el navegador: lo bloquea `public.puede_escribir`) hasta que se reactiva. **Marcar sin cargo** da de baja el débito automático de Mercado Pago si lo tenía. Los días de gracia se informan como `vencida`. La migración es `supabase/migrations/20261212180000_sua_central.sql`.
+
+`CENTRAL_API_KEY` es una clave larga al azar (mínimo 24 caracteres). Para generarla: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`

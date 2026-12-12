@@ -28,6 +28,8 @@ const sumarMes = (ms) => { const d = new Date(ms); d.setMonth(d.getMonth() + 1);
 export function estadoSuscripcion(a, { ahora = Date.now(), precio = null } = {}) {
   // `precio` viene de precioDelMes() (pesos al dólar del día); sin él, el estado igual se calcula
   const base = { ...(precio || { precio: null }), suscripto: a.mp_estado === 'authorized' };
+  // suspendida desde Sua Central: solo lectura hasta que se reactive, pague o no
+  if (a.suspendida) return { ...base, estado: 'vencida', motivo: 'suspendida', puede_escribir: false };
   if (a.exento) return { ...base, estado: 'exento', puede_escribir: true };
   const pagado = t(a.pagado_hasta), prueba = t(a.prueba_hasta);
   if (pagado > ahora) return { ...base, estado: 'activa', vence: new Date(pagado).toISOString(), dias: Math.ceil((pagado - ahora) / DIA), puede_escribir: true };
@@ -103,12 +105,18 @@ export async function sincronizarPreapproval(db, fail, id) {
   return { oid, pre };
 }
 
+/** Da de baja el débito automático en Mercado Pago. Lo ya pagado se respeta hasta pagado_hasta. */
+export async function cancelarEnMercadoPago(db, fail, a) {
+  const pre = await mp(fail, `/preapproval/${encodeURIComponent(a.mp_preapproval_id)}`, { method: 'PUT', body: { status: 'cancelled' } });
+  await db.query('update public.profiles set mp_estado = $1 where id = $2', [pre.status || 'cancelled', a.id]);
+}
+
 /* ---------------- rutas ---------------- */
 export function rutasSuscripcion({ ruta, fail }) {
   const filaOptica = async (db, id) =>
     (await db.query(
       `select id, name, email, coalesce(nullif(trim(nombre_optica), ''), nullif(trim(name), ''), email) as nombre,
-              prueba_hasta, pagado_hasta, exento, mp_preapproval_id, mp_estado, mp_email
+              prueba_hasta, pagado_hasta, exento, suspendida, mp_preapproval_id, mp_estado, mp_email
          from public.profiles where id = $1`, [id]))[0];
 
   ruta('GET', '/suscripcion', async ({ db, u }) => {
@@ -163,8 +171,7 @@ export function rutasSuscripcion({ ruta, fail }) {
   ruta('POST', '/suscripcion/cancelar', async ({ db, u }) => {
     const a = await filaOptica(db, u.id);
     if (!a.mp_preapproval_id || a.mp_estado !== 'authorized') fail(400, 'No tenés una suscripción activa');
-    const pre = await mp(fail, `/preapproval/${encodeURIComponent(a.mp_preapproval_id)}`, { method: 'PUT', body: { status: 'cancelled' } });
-    await db.query('update public.profiles set mp_estado = $1 where id = $2', [pre.status || 'cancelled', a.id]);
+    await cancelarEnMercadoPago(db, fail, a);
     return { ok: true }; // lo ya pagado se respeta hasta pagado_hasta
   });
 
@@ -217,7 +224,7 @@ export function rutasSuscripcion({ ruta, fail }) {
     soloAdmin(u);
     const filas = await db.query(
       `select p.id, coalesce(nullif(trim(p.nombre_optica), ''), '—') as nombre, p.name as dueno, p.email as dueno_email,
-              p.created_at, p.prueba_hasta, p.pagado_hasta, p.exento, p.mp_estado, p.mp_email,
+              p.created_at, p.prueba_hasta, p.pagado_hasta, p.exento, p.suspendida, p.mp_estado, p.mp_email,
               (select count(*)::int from public.prescripciones x where x.optico_id = p.id and x.created_at > now() - interval '30 days') as recetas_30d,
               (select count(*)::int from public.citas x where x.optico_id = p.id and x.created_at > now() - interval '30 days') as turnos_30d,
               (select count(*)::int from public.pacientes x where x.optico_id = p.id and x.created_at > now() - interval '30 days') as pacientes_30d,
